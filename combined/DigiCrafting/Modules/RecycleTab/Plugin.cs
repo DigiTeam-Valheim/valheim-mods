@@ -5,6 +5,8 @@
 // Deep North gear is cast from a mould and finished in the frost foundry. A switch (off by default) makes recycling it at
 // quality 1 give that mould back too: also the staffs, whose own recipe has no mould in it, and gear whose recipe you do
 // not know yet (it dropped, so the game does not offer that recipe). Off: finished gear gives no mould back.
+// Materials returned (%) is server-wide (DigiCore ServerSettings): on a server with this sub-mod the server's share counts
+// for every player, so a server can keep recycling from carrying metal past its portal rules (Anna-Drea, 2026-12-02).
 // Light: the tab is created once, and the list is only rebuilt when the crafting panel itself refreshes.
 using System;
 using System.Collections.Generic;
@@ -53,7 +55,9 @@ namespace RecycleTab
         {
             MigrateConfig();
             _returnPercent = Config.Bind("General", "Materials returned (%)", 100,
-                new ConfigDescription("How much of the crafting materials you get back: 100 = all, 50 = half.", new AcceptableValueRange<int>(0, 100)));
+                new ConfigDescription("How much of the crafting materials you get back: 100 = all, 50 = half (rounded to the nearest whole item). " +
+                    "Server-wide: on a server with this mod the server's value counts for every player.", new AcceptableValueRange<int>(0, 100)));
+            ServerWide(_returnPercent);
             _keepItem = Config.Bind("General", "Keep item data on downgrade", true,
                 "An item that drops one quality level keeps its enchantments and crafter name. Off = you get a plain new item.");
             _showEquipped = Config.Bind("General", "Show equipped and hotbar items", false, "Also list what you are wearing and what is on your hotbar.");
@@ -306,7 +310,7 @@ namespace RecycleTab
         }
 
         private static int Returned(Piece.Requirement req, int quality) =>
-            IsMould(req) ? req.GetAmount(quality) : (int)Math.Round(_returnPercent.Value / 100.0 * req.GetAmount(quality));
+            IsMould(req) ? req.GetAmount(quality) : (int)Math.Round(DigiCore.ServerSettings.Get(_returnPercent) / 100.0 * req.GetAmount(quality));
 
         private static IEnumerable<Piece.Requirement> Returns(Recipe recipe)
         {

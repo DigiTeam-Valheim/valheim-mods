@@ -1,8 +1,10 @@
 // Epic Loot Storage Materials, shard downgrade: Epic Loot only upgrades shards (5 Magic -> 1 Rare, and so on), so shards
 // upgraded too far cannot come back. This adds the way down to the Convert tab's Convert list: one shard becomes
-// shards one rarity lower, exactly as many as upgrading them costs at this table. That is the Upgrade recipe's amount,
-// or the table's Convert level ratio when it has one (Epic Loot's own rule: 5:1 at level 0 down to 1:1 at level 7),
-// so going down and up again never gains anything; coins paid for an upgrade are not returned. Shards only, and only
+// shards one rarity lower: as many as the CHEAPEST upgrade costs at any table. Epic Loot's upgrade cost depends on the
+// table's Convert level (the Upgrade recipe's amount, or the level's ratio: 5:1 at level 0 down to 1:1 at level 7), so
+// paying the cost of the table at hand let players upgrade at a high table and downgrade at a low one for more shards
+// than they started with, again and again (Anna-Drea's report, 2026-12-02). With the cheapest cost going down and up
+// again never gains anything, at any pair of tables; coins paid for an upgrade are not returned. Shards only, and only
 // where an Upgrade recipe exists (a server config without one gets no downgrade either). Listed like Epic Loot's own
 // recipes: only while the player (or a nearby chest) has the higher shard.
 using System;
@@ -31,8 +33,8 @@ namespace EpicLootStorageMaterials
         {
             _enabled = config.Bind("Convert", "Downgrade shards", true,
                 "The Convert tab's Convert list also turns a shard into shards one rarity lower (Rare into Magic, ...): as many " +
-                "as upgrading them costs at this table (5 at Convert level 0, down to 1 at level 7). Coins paid for upgrades " +
-                "are not returned.");
+                "as the cheapest upgrade costs at any table (the cost of the highest Convert level, 1 by default), so " +
+                "switching tables never makes shards. Coins paid for upgrades are not returned.");
         }
 
         internal static void Patch(Harmony harmony, ManualLogSource log)
@@ -49,8 +51,6 @@ namespace EpicLootStorageMaterials
             {
                 var table = EnchantingTableUI.instance != null ? EnchantingTableUI.instance.SourceTable : null;
                 if (table == null || InventoryManagement.Instance == null) return;
-                var level = table.GetFeatureCurrentValue(EnchantingFeature.ConvertMaterials);
-                var ratio = float.IsNaN(level.Item1) ? -1f : level.Item1;
                 var upgrades = MaterialConversions.Conversions.GetValues(MaterialConversionType.Upgrade, true);
                 for (var i = Rarities.Length - 1; i > 0; i--)
                 {
@@ -63,10 +63,8 @@ namespace EpicLootStorageMaterials
                     var lower = Item(lowerName);
                     if (higher == null || lower == null || InventoryManagement.Instance.CountItem(higher) <= 0) continue;
 
-                    // What the upgrade costs here, worked out as Epic Loot does it for the Upgrade list.
-                    var amount = upgrade.Resources.First(r => r != null && r.Item == lowerName).Amount;
-                    if (ratio > 0f && higher.IsMagicCraftingMaterial() && lower.IsMagicCraftingMaterial())
-                        amount = Mathf.CeilToInt(ratio * upgrade.Amount);
+                    var amount = CheapestUpgrade(table, upgrade.Resources.First(r => r != null && r.Item == lowerName).Amount,
+                        upgrade.Amount, higher.IsMagicCraftingMaterial() && lower.IsMagicCraftingMaterial());
                     if (amount < 1) continue;
                     __result.Add(new ConversionRecipeUnity
                     {
@@ -80,6 +78,24 @@ namespace EpicLootStorageMaterials
             {
                 _log?.LogWarning("Could not add the shard downgrades to the Convert tab: " + e.Message);
             }
+        }
+
+        // The fewest lower shards an upgrade costs at any Convert level, worked out as Epic Loot does it for the Upgrade
+        // list (EnchantingUIController.GetConversionRecipes): the level's ratio x the product amount, rounded up, when
+        // the level has a ratio above 0, else the recipe's own amount. Levels come from the server's table config, the
+        // same for every table.
+        private static int CheapestUpgrade(EnchantingTable table, int recipeAmount, int productAmount, bool usesRatio)
+        {
+            var cheapest = recipeAmount;
+            if (!usesRatio) return cheapest;
+            var max = EnchantingTableUpgrades.GetFeatureMaxLevel(EnchantingFeature.ConvertMaterials);
+            for (var level = 0; level <= max; level++)
+            {
+                var value = table.GetFeatureValue(EnchantingFeature.ConvertMaterials, level);
+                if (float.IsNaN(value.Item1) || value.Item1 <= 0f) continue;
+                cheapest = Math.Min(cheapest, Mathf.CeilToInt(value.Item1 * productAmount));
+            }
+            return cheapest;
         }
 
         private static ItemDrop.ItemData Item(string prefabName)

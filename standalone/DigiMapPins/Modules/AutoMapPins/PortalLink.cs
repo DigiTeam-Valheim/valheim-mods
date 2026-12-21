@@ -21,9 +21,9 @@ namespace AutoMapPins
             _tried = true;
             try
             {
-                _installed = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("digi.valheim.portallist");
+                _installed = BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue("digi.valheim.portallist", out var info);
                 if (!_installed) return false;
-                var type = AccessTools.TypeByName("PortalList.Plugin");
+                var type = info.Instance?.GetType().Assembly.GetType("PortalList.Plugin") ?? AccessTools.TypeByName("PortalList.Plugin");
                 _colors = type != null ? AccessTools.Field(type, "Colors")?.GetValue(null) as Color[] : null;
             }
             catch (Exception e)

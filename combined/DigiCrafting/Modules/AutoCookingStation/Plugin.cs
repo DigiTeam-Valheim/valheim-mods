@@ -53,6 +53,9 @@ namespace AutoCookingStation
 
         private float _timer;
 
+        private bool _chestsUsed; // Release only what this copy took (an Awake that failed early took nothing)
+        private void OnDestroy() { if (_chestsUsed) DigiStorage.Chests.Release(); }
+
         private void Awake()
         {
             StoreRules.BindRules(Config); // the shared Chest rules (StoreRules)
@@ -80,6 +83,8 @@ namespace AutoCookingStation
                 "How fast the cooking stations switched on above cook: 2 = twice as fast, 1 = normal. Food burns that much sooner " +
                 "too once it is done. Works right away.", new AcceptableValueRange<float>(0.25f, 10f)));
             PatchModule(typeof(Plugin));
+            DigiStorage.Chests.Use(); // its open-request answers and the stuck in-use fix
+            _chestsUsed = true;
             Stations.Clear();
             Chests.Clear();
             foreach (var station in FindObjectsByType<CookingStation>(FindObjectsSortMode.None)) StationAwake(station);
@@ -266,7 +271,9 @@ namespace AutoCookingStation
                 if (view.GetZDO().GetInt(ZDOVars.s_inUse) == 1 || chest.IsInUse()) continue;
                 if (!view.IsOwner())
                 {
-                    view.ClaimOwnership();
+                    // Asked from its owner, who refuses while its window is open (ClaimOwnership took it from a player
+                    // who had just opened it and left them a stuck "in use" flag: DigiStorage.Chests).
+                    DigiStorage.Chests.Request(chest);
                     continue;
                 }
                 result.Add(chest);

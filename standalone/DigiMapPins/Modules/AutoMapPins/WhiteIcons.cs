@@ -131,6 +131,10 @@ namespace AutoMapPins
 
         private const int Cell = 64;
         private static Dictionary<string, Sprite> _sprites;
+        private static Dictionary<string, int> _indices;
+        private static Color32[] _sheetPixels;
+        private static Color32[] _cellBuffer;
+        private static int _sheetWidth, _sheetHeight, _columns;
         private static readonly List<string> SheetOrder = new List<string>();
 
         // Every icon of the sheet, in its order (for the picker in F1).
@@ -153,12 +157,39 @@ namespace AutoMapPins
         {
             if (string.IsNullOrEmpty(name)) return null;
             if (_sprites == null) Load();
-            return _sprites.TryGetValue(name, out var sprite) ? sprite : null;
+            if (_sprites.TryGetValue(name, out var sprite)) return sprite;
+            if (_sheetPixels == null || _indices == null || !_indices.TryGetValue(name, out var index)) return null;
+            return MakeSprite(name, index);
+        }
+
+        private static Sprite MakeSprite(string name, int index)
+        {
+            var x = (index % _columns) * Cell;
+            var y = _sheetHeight - (index / _columns + 1) * Cell;
+            if (y < 0) return null;
+            if (_cellBuffer == null) _cellBuffer = new Color32[Cell * Cell];
+            for (var r = 0; r < Cell; r++)
+                Array.Copy(_sheetPixels, (y + r) * _sheetWidth + x, _cellBuffer, r * Cell, Cell);
+            // One texture per icon, so the small sizes of the map (mipmaps) do not bleed into the neighbours.
+            var texture = new Texture2D(Cell, Cell, TextureFormat.RGBA32, true) { name = name, filterMode = FilterMode.Trilinear };
+            texture.SetPixels32(_cellBuffer);
+            texture.Apply(true, true);
+            var sprite = Sprite.Create(texture, new Rect(0f, 0f, Cell, Cell), new Vector2(0.5f, 0.5f), 100f);
+            sprite.name = name;
+            _sprites[name] = sprite;
+            if (_sprites.Count >= SheetOrder.Count)
+            {
+                _sheetPixels = null;
+                _cellBuffer = null;
+                _indices = null;
+            }
+            return sprite;
         }
 
         private static void Load()
         {
             _sprites = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
+            _indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var assembly = typeof(WhiteIcons).Assembly;
@@ -177,23 +208,26 @@ namespace AutoMapPins
                     using (var reader = new StreamReader(stream)) names = reader.ReadToEnd().Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
                 }
                 var sheet = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-                if (LoadImage == null || !(LoadImage.Invoke(null, new object[] { sheet, image }) is bool loaded) || !loaded) return;
-                // One texture per icon, so the small sizes of the map (mipmaps) do not bleed into the neighbours.
-                var columns = sheet.width / Cell;
+                try
+                {
+                    if (LoadImage == null || !(LoadImage.Invoke(null, new object[] { sheet, image }) is bool loaded) || !loaded) return;
+                    _sheetWidth = sheet.width;
+                    _sheetHeight = sheet.height;
+                    _columns = _sheetWidth / Cell;
+                    if (_columns <= 0) return;
+                    _sheetPixels = sheet.GetPixels32();
+                }
+                finally
+                {
+                    UnityEngine.Object.Destroy(sheet);
+                }
                 for (var i = 0; i < names.Length; i++)
                 {
-                    var x = i % columns * Cell;
-                    var y = sheet.height - (i / columns + 1) * Cell;
+                    var y = _sheetHeight - (i / _columns + 1) * Cell;
                     if (y < 0) break;
-                    var texture = new Texture2D(Cell, Cell, TextureFormat.RGBA32, true) { name = names[i], filterMode = FilterMode.Trilinear };
-                    texture.SetPixels(sheet.GetPixels(x, y, Cell, Cell));
-                    texture.Apply(true, true);
-                    var sprite = Sprite.Create(texture, new Rect(0f, 0f, Cell, Cell), new Vector2(0.5f, 0.5f), 100f);
-                    sprite.name = names[i];
-                    _sprites[names[i]] = sprite;
+                    _indices[names[i]] = i;
                     SheetOrder.Add(names[i]);
                 }
-                UnityEngine.Object.Destroy(sheet);
             }
             catch (Exception e)
             {

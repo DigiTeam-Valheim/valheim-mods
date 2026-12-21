@@ -88,53 +88,67 @@ namespace DigiCore
         {
             Config.SaveOnConfigSet = true;
             Config.Save(); // the file exists from the start (old per-mod migration code then leaves it alone)
-            _migrated = File.Exists(MigratedFile)
-                ? new HashSet<string>(File.ReadAllLines(MigratedFile).Select(l => l.Trim()).Where(l => l.Length > 0))
-                : new HashSet<string>();
-            var firstRun = !_migrated.Contains("#switches");
-
-            if (Standalone)
+            // BepInEx saves the whole file after every new setting while SaveOnConfigSet is on: Auto Map Pins' 1,200 settings
+            // meant 1,200 rewrites of a 128 KB file at every start (42 s of a player's load time, 2026-12-21). Off while the
+            // sub-mods bind their settings, one save at the end.
+            Config.SaveOnConfigSet = false;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
             {
+                _migrated = File.Exists(MigratedFile)
+                    ? new HashSet<string>(File.ReadAllLines(MigratedFile).Select(l => l.Trim()).Where(l => l.Length > 0))
+                    : new HashSet<string>();
+                var firstRun = !_migrated.Contains("#switches");
+
+                if (Standalone)
+                {
+                    foreach (var module in Modules)
+                    {
+                        var needs = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
+                        if (needs.Count > 0)
+                            Logger.LogWarning($"{module.Title}: not started, needs " +
+                                              string.Join(" and ", needs.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r)) + ".");
+                        else StartModule(module);
+                    }
+                    return;
+                }
+
                 foreach (var module in Modules)
                 {
-                    var needs = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
-                    if (needs.Count > 0)
-                        Logger.LogWarning($"{module.Title}: not started, needs " +
-                                          string.Join(" and ", needs.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r)) + ".");
-                    else StartModule(module);
+                    var missing = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
+                    var note = module.Requires.Length == 0 ? "" :
+                        $" Needs {string.Join(" and ", module.Requires.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r))}.";
+                    var entry = Config.Bind(ModulesSection, module.Title, module.DefaultOn, $"{module.Description}{note}");
+                    // Upgrading from the separate mods: a sub-mod you used before starts switched on.
+                    if (firstRun && !module.DefaultOn && File.Exists(OldConfigPath(module))) entry.Value = true;
+                    // Renamed: the old switch (still in the file, BepInEx keeps unknown entries) carries over once.
+                    if (module.FormerTitle != null && !_migrated.Contains("#renamed:" + module.FormerTitle))
+                    {
+                        if (File.Exists(Config.ConfigFilePath) &&
+                            ReadCfg(Config.ConfigFilePath).TryGetValue(ModulesSection + "\n" + module.FormerTitle, out var was) &&
+                            bool.TryParse(was, out var wasOn))
+                            entry.Value = wasOn;
+                        Remember("#renamed:" + module.FormerTitle);
+                    }
+                    if (module.OffOnce && !_migrated.Contains("#off:" + module.OldGuid))
+                    {
+                        entry.Value = false;
+                        Remember("#off:" + module.OldGuid);
+                    }
+                    _switches[module] = entry;
+                    var captured = module;
+                    entry.SettingChanged += (_, __) => Apply(captured);
+                    if (missing.Count > 0) Logger.LogInfo($"{module.Title}: off, needs {string.Join(", ", missing)}.");
                 }
-                return;
+                if (firstRun) Remember("#switches");
+                foreach (var module in Modules) Apply(module);
             }
-
-            foreach (var module in Modules)
+            finally
             {
-                var missing = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
-                var note = module.Requires.Length == 0 ? "" :
-                    $" Needs {string.Join(" and ", module.Requires.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r))}.";
-                var entry = Config.Bind(ModulesSection, module.Title, module.DefaultOn, $"{module.Description}{note}");
-                // Upgrading from the separate mods: a sub-mod you used before starts switched on.
-                if (firstRun && !module.DefaultOn && File.Exists(OldConfigPath(module))) entry.Value = true;
-                // Renamed: the old switch (still in the file, BepInEx keeps unknown entries) carries over once.
-                if (module.FormerTitle != null && !_migrated.Contains("#renamed:" + module.FormerTitle))
-                {
-                    if (File.Exists(Config.ConfigFilePath) &&
-                        ReadCfg(Config.ConfigFilePath).TryGetValue(ModulesSection + "\n" + module.FormerTitle, out var was) &&
-                        bool.TryParse(was, out var wasOn))
-                        entry.Value = wasOn;
-                    Remember("#renamed:" + module.FormerTitle);
-                }
-                if (module.OffOnce && !_migrated.Contains("#off:" + module.OldGuid))
-                {
-                    entry.Value = false;
-                    Remember("#off:" + module.OldGuid);
-                }
-                _switches[module] = entry;
-                var captured = module;
-                entry.SettingChanged += (_, __) => Apply(captured);
-                if (missing.Count > 0) Logger.LogInfo($"{module.Title}: off, needs {string.Join(", ", missing)}.");
+                Config.SaveOnConfigSet = true;
+                Config.Save();
+                Logger.LogInfo($"Sub-mods started in {watch.ElapsedMilliseconds} ms ({Config.Count} settings).");
             }
-            if (firstRun) Remember("#switches");
-            foreach (var module in Modules) Apply(module);
         }
 
         private void Start()
@@ -280,6 +294,9 @@ namespace DigiCore
         {
             StartingHost = this;
             StartingModule = module;
+            var saves = Config.SaveOnConfigSet; // switched on later in F1: one save after its settings, not one per setting
+            Config.SaveOnConfigSet = false;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var component = (DigiModule)gameObject.AddComponent(module.Type);
@@ -296,7 +313,10 @@ namespace DigiCore
             {
                 StartingHost = null;
                 StartingModule = null;
+                Config.SaveOnConfigSet = saves;
+                if (saves) Config.Save();
             }
+            if (watch.ElapsedMilliseconds >= 300) Logger.LogInfo($"{module.Title}: started in {watch.ElapsedMilliseconds} ms.");
             SettingOrder.Apply(Config);
         }
 
@@ -404,8 +424,22 @@ namespace DigiCore
             return ModuleHarmony;
         }
 
+        // These settings follow the server on a client connected to one with this sub-mod: read them with
+        // ServerSettings.Get(entry) (ServerSettings.cs). Their F1 description should say "server-wide".
+        protected void ServerWide(params ConfigEntryBase[] entries)
+        {
+            var owner = (Info2 ?? DigiPlugin.StartingModule)?.OldGuid;
+            foreach (var entry in entries)
+            {
+                if (entry == null) continue;
+                var bound = Config.Entries.FirstOrDefault(b => b.Entry == entry);
+                ServerSettings.Add(owner, Logger, bound != null ? bound.Section + "/" + bound.Key : entry.Definition.Key, entry);
+            }
+        }
+
         internal void Teardown()
         {
+            ServerSettings.Remove(Info2?.OldGuid); // set once Awake is over (Awake itself sees StartingModule)
             try { _harmony?.UnpatchSelf(); }
             catch (Exception e) { Logger.LogWarning($"Unpatch: {e.Message}"); }
             Destroy(this);

@@ -85,8 +85,18 @@ namespace AutoMapPins
 
         // Epic Loot's mark on the chest of a treasure map: one of the world's chests, with the buyer as its creator.
         private static readonly int MapChestMark = "TreasureMapChest.Biome".GetStableHashCode();
+        private static int _epicLoot = -1;
+        private static bool HasEpicLoot
+        {
+            get
+            {
+                if (_epicLoot < 0) _epicLoot = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("randyknapp.mods.epicloot") ? 1 : 0;
+                return _epicLoot == 1;
+            }
+        }
 
-        private static bool IsMapChest(Thing thing, ZDO zdo) => thing.Kind == Kind.Chest && !string.IsNullOrEmpty(zdo.GetString(MapChestMark));
+        private static bool IsMapChest(Thing thing, ZDO zdo) =>
+            HasEpicLoot && thing.Kind == Kind.Chest && !string.IsNullOrEmpty(zdo.GetString(MapChestMark));
 
         [HarmonyPatch(typeof(Location), "Awake")]
         [HarmonyPostfix]
@@ -282,17 +292,46 @@ namespace AutoMapPins
         private static void IdentifySpawners()
         {
             var unknown = Records.All.Where(r => r.Thing == Catalog.SpawnerId && !r.Deleted).ToList();
-            if (unknown.Count == 0) return;
+            if (unknown.Count == 0 || ScannedSpawners.Count == 0) return;
             var best = new Dictionary<Record, KeyValuePair<float, ZDO>>();
-            foreach (var zdo in ScannedSpawners)
+            if (unknown.Count <= 16)
             {
-                var thing = Catalog.ForPrefab(zdo.GetPrefab());
-                var at = zdo.GetPosition();
+                foreach (var zdo in ScannedSpawners)
+                {
+                    var thing = Catalog.ForPrefab(zdo.GetPrefab());
+                    var at = zdo.GetPosition();
+                    foreach (var record in unknown)
+                    {
+                        var distance = Utils.DistanceXZ(record.Pos, at);
+                        if (distance <= thing.Spacing && (!best.TryGetValue(record, out var found) || distance < found.Key))
+                            best[record] = new KeyValuePair<float, ZDO>(distance, zdo);
+                    }
+                }
+            }
+            else
+            {
+                var grid = new Dictionary<long, List<Record>>();
                 foreach (var record in unknown)
                 {
-                    var distance = Utils.DistanceXZ(record.Pos, at);
-                    if (distance <= thing.Spacing && (!best.TryGetValue(record, out var found) || distance < found.Key))
-                        best[record] = new KeyValuePair<float, ZDO>(distance, zdo);
+                    var cell = ((long)Mathf.FloorToInt(record.Pos.x / ScanCell) << 32) ^ (uint)Mathf.FloorToInt(record.Pos.z / ScanCell);
+                    if (!grid.TryGetValue(cell, out var list)) grid[cell] = list = new List<Record>();
+                    list.Add(record);
+                }
+                foreach (var zdo in ScannedSpawners)
+                {
+                    var thing = Catalog.ForPrefab(zdo.GetPrefab());
+                    var at = zdo.GetPosition();
+                    var reach = Mathf.CeilToInt(thing.Spacing / ScanCell);
+                    int cx = Mathf.FloorToInt(at.x / ScanCell), cz = Mathf.FloorToInt(at.z / ScanCell);
+                    for (var x = cx - reach; x <= cx + reach; x++)
+                        for (var z = cz - reach; z <= cz + reach; z++)
+                            if (grid.TryGetValue(((long)x << 32) ^ (uint)z, out var list))
+                                foreach (var record in list)
+                                {
+                                    var distance = Utils.DistanceXZ(record.Pos, at);
+                                    if (distance <= thing.Spacing && (!best.TryGetValue(record, out var found) || distance < found.Key))
+                                        best[record] = new KeyValuePair<float, ZDO>(distance, zdo);
+                                }
                 }
             }
             var doubles = 0;
@@ -547,9 +586,10 @@ namespace AutoMapPins
         private static void MergeDoubles()
         {
             var merged = 0;
+            var removed = new HashSet<Record>();
             foreach (var record in Records.All.ToList())
             {
-                if (!Records.All.Contains(record)) continue;
+                if (removed.Contains(record)) continue;
                 var thing = record.IsPortal ? null : Catalog.Get(record.Thing);
                 if (thing == null && !record.IsPortal) continue;
                 var twin = record.IsPortal
@@ -558,6 +598,7 @@ namespace AutoMapPins
                 if (twin == null) continue;
                 var members = twin.Members.ToList();
                 record.Deleted |= twin.Deleted;
+                removed.Add(twin);
                 Gone(twin);
                 foreach (var id in members) Records.AddMember(record, id);
                 MapPins.Refresh(record);

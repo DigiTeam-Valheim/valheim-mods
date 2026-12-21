@@ -19,7 +19,7 @@ namespace DigiQoL
     {
         public const string Guid = "digi.valheim.qol";
         public const string Name = "Digi's Inventory and QoL";
-        public const string Version = "1.0.39";
+        public const string Version = "1.0.40";
 
         protected override ModuleInfo[] Modules { get; } =
         {

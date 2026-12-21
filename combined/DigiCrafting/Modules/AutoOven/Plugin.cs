@@ -57,6 +57,9 @@ namespace AutoOven
         }
 
 
+        private bool _chestsUsed; // Release only what this copy took (an Awake that failed early took nothing)
+        private void OnDestroy() { if (_chestsUsed) DigiStorage.Chests.Release(); }
+
         private void Awake()
         {
             StoreRules.BindRules(Config); // the shared Chest rules (StoreRules)
@@ -98,6 +101,8 @@ namespace AutoOven
                 "How fast the frost foundry forges: 2 = twice as fast, 1 = normal. Works right away. Its liquid frost burns that much " +
                 "faster too, so forging costs the same.", new AcceptableValueRange<float>(0.25f, 10f)));
             PatchModule(typeof(Plugin));
+            DigiStorage.Chests.Use(); // its open-request answers and the stuck in-use fix
+            _chestsUsed = true;
         }
 
         [HarmonyPatch(typeof(CookingStation), "Awake")]
@@ -328,7 +333,9 @@ namespace AutoOven
                 if (view.GetZDO().GetInt(ZDOVars.s_inUse) == 1 || chest.IsInUse()) continue;
                 if (!view.IsOwner())
                 {
-                    view.ClaimOwnership();
+                    // Asked from its owner, who refuses while its window is open (ClaimOwnership took it from a player
+                    // who had just opened it and left them a stuck "in use" flag: DigiStorage.Chests).
+                    DigiStorage.Chests.Request(chest);
                     continue;
                 }
                 result.Add(chest);

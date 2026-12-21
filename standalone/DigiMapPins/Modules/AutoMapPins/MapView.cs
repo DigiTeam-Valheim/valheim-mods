@@ -209,10 +209,17 @@ namespace AutoMapPins
                     var lead = list[i];
                     if (lead.MergedInto != null) continue;
                     var reach = map.m_pinSizeLarge * lead.Scale * 0.8f * worldPerUnit;
+                    var reachSq = reach * reach;
+                    var lx = lead.Pos.x;
+                    var lz = lead.Pos.z;
                     for (var j = i + 1; j < list.Count; j++)
                     {
                         var other = list[j];
-                        if (other.MergedInto != null || Utils.DistanceXZ(lead.Pos, other.Pos) > reach) continue;
+                        if (other.MergedInto != null) continue;
+                        var dx = other.Pos.x - lx;
+                        if (dx > reach || dx < -reach) continue;
+                        var dz = other.Pos.z - lz;
+                        if (dz > reach || dz < -reach || dx * dx + dz * dz > reachSq) continue;
                         other.MergedInto = lead;
                         lead.Total += other.Count;
                         lead.Pins++;

@@ -359,9 +359,22 @@ namespace AutoMapPins
 
         private static void BindAll()
         {
-            foreach (var biome in Biomes)
-                foreach (var thing in ById.Values.Where(t => (t.Biomes & biome) != 0).OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
-                    BindThing(biome, thing);
+            var file = _config.File;
+            var prevSave = file.SaveOnConfigSet;
+            var before = _config.Entries.Count;
+            var changed = false;
+            file.SaveOnConfigSet = false;
+            try
+            {
+                foreach (var biome in Biomes)
+                    foreach (var thing in ById.Values.Where(t => (t.Biomes & biome) != 0).OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
+                        if (BindThing(biome, thing)) changed = true;
+            }
+            finally
+            {
+                file.SaveOnConfigSet = prevSave;
+                if (prevSave && (changed || _config.Entries.Count > before)) file.Save();
+            }
         }
 
         // Builds the catalog once the world is loaded (spawn tables, prefabs and items all exist then).
@@ -433,27 +446,36 @@ namespace AutoMapPins
                 }
                 // World chests (TreasureChest_*, loot_chest_*, Morkhalla's, ...) carry a Piece component too, so before the
                 // Piece check; the chests you build are named piece_* (and placed ones have a creator, so never pinned).
-                if (prefab.GetComponent<Container>() != null && prefab.GetComponent<TombStone>() == null &&
-                    prefab.name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    !prefab.name.StartsWith("piece_", StringComparison.OrdinalIgnoreCase))
+                if (prefab.name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    !prefab.name.StartsWith("piece_", StringComparison.OrdinalIgnoreCase) &&
+                    prefab.GetComponent<Container>() != null && prefab.GetComponent<TombStone>() == null)
                 {
                     ByPrefab[prefab.name.GetStableHashCode()] = chest;
                     continue;
                 }
                 if (prefab.GetComponent<Piece>() != null) continue;
-                if (WildBeehive(prefab))
+                var destroyed = prefab.GetComponent<DropOnDestroyed>();
+                if (destroyed != null && WildBeehive(destroyed))
                 {
                     ByPrefab[prefab.name.GetStableHashCode()] =
                         Add("beehive", "Beehive", "$piece_beehive", Kind.Beehive, Heightmap.Biome.Meadows, true, 0f, 15f, "Honey");
                     continue;
                 }
-                if (prefab.GetComponent<SpawnArea>() != null || prefab.GetComponent<CreatureSpawner>() != null)
+                var spawnArea = prefab.GetComponent<SpawnArea>();
+                if (spawnArea != null)
                 {
-                    if (Nest(prefab)) AddSpawner(prefab, home, creatures);
+                    var destructible = prefab.GetComponent<Destructible>();
+                    if (destructible != null) AddSpawner(prefab, spawnArea, prefab.GetComponent<CreatureSpawner>(), destroyed, home, creatures);
+                    continue;
                 }
-                else if (prefab.GetComponent<MineRock5>() != null || prefab.GetComponent<MineRock>() != null ||
-                         Fractured(prefab) != null || Props.Contains(prefab.name))
-                    AddDeposit(prefab, home, true);
+                var creatureSpawner = prefab.GetComponent<CreatureSpawner>();
+                if (creatureSpawner != null) continue; // only destructible SpawnArea nests are pinned
+                var rock5 = prefab.GetComponent<MineRock5>();
+                var rock = rock5 == null ? prefab.GetComponent<MineRock>() : null;
+                var destruct = prefab.GetComponent<Destructible>();
+                var fractured = Fractured(destruct);
+                if (rock5 != null || rock != null || fractured != null || Props.Contains(prefab.name))
+                    AddDeposit(prefab, home, true, rock5, rock, destroyed, destruct, fractured);
             }
             SpawnerIcons();
         }
@@ -467,9 +489,9 @@ namespace AutoMapPins
         private static readonly Dictionary<Thing, HashSet<string>> SpawnerDrops = new Dictionary<Thing, HashSet<string>>();
         private static readonly HashSet<string> NotADrop = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Frostwood", "Grausten" };
 
-        private static string DropOf(GameObject prefab)
+        private static string DropOf(DropOnDestroyed destroyed)
         {
-            var table = prefab.GetComponent<DropOnDestroyed>()?.m_dropWhenDestroyed;
+            var table = destroyed?.m_dropWhenDestroyed;
             if (table?.m_drops == null) return null;
             foreach (var data in table.m_drops)
                 if (data.m_item != null && !Plain.Contains(data.m_item.name) && !NotADrop.Contains(data.m_item.name)) return data.m_item.name;
@@ -510,19 +532,24 @@ namespace AutoMapPins
                     Add("beehive", "Beehive", string.IsNullOrEmpty(hive.m_name) ? "$piece_beehive" : hive.m_name, Kind.Beehive, biome, true, 0f, 15f, "Honey");
                 return;
             }
-            if (prefab.GetComponent<SpawnArea>() != null)
+            var spawnArea = prefab.GetComponent<SpawnArea>();
+            if (spawnArea != null)
             {
-                if (Nest(prefab)) AddSpawner(prefab, biome, null);
+                if (prefab.GetComponent<Destructible>() != null)
+                    AddSpawner(prefab, spawnArea, prefab.GetComponent<CreatureSpawner>(), prefab.GetComponent<DropOnDestroyed>(), biome, null);
                 return;
             }
             AddDeposit(prefab, biome, false);
         }
 
         // The wild beehive is no beehive to the game (that is the one you build): it breaks and drops honey and a queen bee.
-        private static bool WildBeehive(GameObject prefab)
+        private static bool WildBeehive(DropOnDestroyed destroyed)
         {
-            var drops = prefab.GetComponent<DropOnDestroyed>()?.m_dropWhenDestroyed?.m_drops;
-            return drops != null && drops.Any(drop => drop.m_item != null && drop.m_item.name == "QueenBee");
+            var drops = destroyed?.m_dropWhenDestroyed?.m_drops;
+            if (drops == null) return false;
+            for (var i = 0; i < drops.Count; i++)
+                if (drops[i].m_item != null && drops[i].m_item.name == "QueenBee") return true;
+            return false;
         }
 
         // Where each creature lives, from the game's spawn lists.
@@ -547,12 +574,13 @@ namespace AutoMapPins
         // A spawner by what it spawns, a nest or a single creature's spawn point: "Boar spawner", with the boar's trophy;
         // its pin just says "Boar". By the creature's name, so all skeletons (swamp, meadows, no archer) are one. Under
         // the biome of its spawn table, else the biomes the creature lives in, else the biome it is first found in.
-        private static void AddSpawner(GameObject prefab, Heightmap.Biome biome, Dictionary<string, Heightmap.Biome> creatures)
+        private static void AddSpawner(GameObject prefab, SpawnArea spawnArea, CreatureSpawner creatureSpawner, DropOnDestroyed destroyed,
+            Heightmap.Biome biome, Dictionary<string, Heightmap.Biome> creatures)
         {
             var hash = prefab.name.GetStableHashCode();
-            var creature = prefab.GetComponent<SpawnArea>()?.m_prefabs?
+            var creature = spawnArea?.m_prefabs?
                 .Select(data => data?.m_prefab).FirstOrDefault(p => p != null && p.GetComponent<Character>() != null)
-                ?? prefab.GetComponent<CreatureSpawner>()?.m_creaturePrefab;
+                ?? creatureSpawner?.m_creaturePrefab;
             var token = creature != null ? creature.GetComponent<Character>()?.m_name : null;
             if (string.IsNullOrEmpty(token))
             {
@@ -566,7 +594,7 @@ namespace AutoMapPins
                 biome, !TameCreatures.Contains(token), 0f, 20f, null);
             if (thing.IconItem == null && trophy != null) thing.IconItem = trophy.name;
             ByPrefab[hash] = thing;
-            var drop = DropOf(prefab);
+            var drop = DropOf(destroyed);
             if (drop != null) NestDrop[hash] = drop;
             if (!SpawnerDrops.TryGetValue(thing, out var drops)) SpawnerDrops[thing] = drops = new HashSet<string>();
             drops.Add(drop ?? "");
@@ -615,9 +643,23 @@ namespace AutoMapPins
 
         // A deposit (or a prop worth a pin): by its own name when it has one ("$piece_deposit_copper", "$piece_mudpile";
         // muddy scrap piles and giant helmets both give iron scrap), else by what it gives.
-        private static void AddDeposit(GameObject prefab, Heightmap.Biome biome, bool insideLocations)
+        private static void AddDeposit(GameObject prefab, Heightmap.Biome biome, bool insideLocations,
+            MineRock5 rock5 = null, MineRock rock = null, DropOnDestroyed destroyed = null, Destructible destruct = null, GameObject fractured = null)
         {
-            var drop = NotableDrop(prefab, out var token, out var fractured);
+            if (insideLocations)
+                fractured = fractured ?? Fractured(destruct);
+            else
+            {
+                destruct = prefab.GetComponent<Destructible>();
+                fractured = Fractured(destruct);
+                if (fractured == null)
+                {
+                    rock5 = prefab.GetComponent<MineRock5>();
+                    rock = rock5 == null ? prefab.GetComponent<MineRock>() : null;
+                    destroyed = rock5 == null && rock == null ? prefab.GetComponent<DropOnDestroyed>() : null;
+                }
+            }
+            var drop = NotableDrop(prefab, out var token, fractured, rock5, rock, destroyed, destruct);
             if (drop == null || Minor.Contains(drop.name)) return;
             if (insideLocations && biome == Heightmap.Biome.None) Homes.TryGetValue(drop.name, out biome);
             var named = token != null && token.StartsWith("$piece_", StringComparison.Ordinal);
@@ -628,26 +670,29 @@ namespace AutoMapPins
         }
 
         // What a rock turns into when hit, if that is a rock to mine (not just an effect or a dropped item).
-        private static GameObject Fractured(GameObject prefab)
+        private static GameObject Fractured(Destructible destruct)
         {
-            var spawn = prefab.GetComponent<Destructible>()?.m_spawnWhenDestroyed;
+            var spawn = destruct?.m_spawnWhenDestroyed;
             return spawn != null && (spawn.GetComponent<MineRock5>() != null || spawn.GetComponent<MineRock>() != null) ? spawn : null;
         }
 
         // The first drop of a rock, stump or the like (or of what it turns into when hit) that is not plain wood, stone
         // or flint, and the rock's name.
-        private static ItemDrop NotableDrop(GameObject prefab, out string name, out GameObject fractured)
+        private static ItemDrop NotableDrop(GameObject prefab, out string name, GameObject fractured,
+            MineRock5 rock5, MineRock rock, DropOnDestroyed destroyed, Destructible destruct)
         {
             name = null;
-            fractured = Fractured(prefab);
-            if (fractured != null) prefab = fractured;
+            if (fractured != null)
+            {
+                rock5 = fractured.GetComponent<MineRock5>();
+                rock = rock5 == null ? fractured.GetComponent<MineRock>() : null;
+                destroyed = rock5 == null && rock == null ? fractured.GetComponent<DropOnDestroyed>() : null;
+                destruct = rock5 == null && rock == null ? fractured.GetComponent<Destructible>() : null;
+            }
             DropTable table = null;
-            var rock5 = prefab.GetComponent<MineRock5>();
-            var rock = prefab.GetComponent<MineRock>();
-            var destroyed = prefab.GetComponent<DropOnDestroyed>();
             if (rock5 != null) { table = rock5.m_dropItems; name = rock5.m_name; }
             else if (rock != null) { table = rock.m_dropItems; name = rock.m_name; }
-            else if (destroyed != null && prefab.GetComponent<Destructible>() != null) table = destroyed.m_dropWhenDestroyed;
+            else if (destroyed != null && destruct != null) table = destroyed.m_dropWhenDestroyed;
             if (table?.m_drops == null) return null;
             foreach (var data in table.m_drops)
             {
@@ -665,6 +710,11 @@ namespace AutoMapPins
             return string.IsNullOrEmpty(text) || text[0] == '[' ? fallback : text;
         }
 
+        private static readonly Regex BiomePrefix = new Regex(@"^(Mistlands|Ashlands|AshLands|DeepNorth|DN|Meadows|BlackForest|Swamp|Mountain|Plains)_");
+        private static readonly Regex Tags = new Regex("<[^>]*>");
+        private static readonly Regex CamelOrDigit = new Regex(@"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)");
+        private static readonly Regex Spaces = new Regex(@"\s+");
+
         private static void AddLocation(string prefabName, Heightmap.Biome biome)
         {
             if (Skip.IsMatch(prefabName)) return;
@@ -672,7 +722,7 @@ namespace AutoMapPins
             if (!KnownPlace(group, out var known) && !KnownPlace(prefabName, out known))
                 known = new Known
                 {
-                    Name = Pretty(Regex.Replace(group, @"^(Mistlands|Ashlands|AshLands|DeepNorth|DN|Meadows|BlackForest|Swamp|Mountain|Plains)_", "")),
+                    Name = Pretty(BiomePrefix.Replace(group, "")),
                     On = false,
                 };
             var thing = Add("place:" + group, known.Name, known.Label ?? known.Name, Kind.Place, biome, known.On, 0f, 40f, known.Icon);
@@ -723,13 +773,13 @@ namespace AutoMapPins
         internal static Thing ForName(string name) => !string.IsNullOrEmpty(name) && ByName.TryGetValue(name, out var thing) ? thing : null;
 
         // Without rich text ("<color=orange>Lord Reto</color>" -> "Lord Reto").
-        private static string NoTags(string text) => text == null ? null : Regex.Replace(text, "<[^>]*>", "");
+        private static string NoTags(string text) => text == null ? null : Tags.Replace(text, "");
 
         // "MushroomJotunPuffs" -> "Mushroom jotun puffs", "Crypt_Big" -> "Crypt big".
         private static string Pretty(string name)
         {
-            var spaced = Regex.Replace(name.Replace('_', ' '), @"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)", " ").Trim();
-            spaced = Regex.Replace(spaced, @"\s+", " ");
+            var spaced = CamelOrDigit.Replace(name.Replace('_', ' '), " ").Trim();
+            spaced = Spaces.Replace(spaced, " ");
             return spaced.Length == 0 ? name : char.ToUpperInvariant(spaced[0]) + spaced.Substring(1).ToLowerInvariant();
         }
 
@@ -747,10 +797,10 @@ namespace AutoMapPins
             return 0;
         }
 
-        private static void BindThing(Heightmap.Biome biome, Thing thing)
+        private static bool BindThing(Heightmap.Biome biome, Thing thing)
         {
             var index = IndexOf(biome);
-            if (thing.Slots[index] != null) return;
+            if (thing.Slots[index] != null) return false;
             biome = Biomes[index];
             var slot = new Slot();
             var section = Section(biome);
@@ -769,10 +819,17 @@ namespace AutoMapPins
             var color = _config.Bind(section, name + " color", thing.AutoColor, new ConfigDescription(
                 $"Colour of the {thing.Name.ToLowerInvariant()} pin in the {BiomeName(biome)} with the white icon style.", null,
                 new ConfigurationManagerAttributes { IsAdvanced = true }));
+            var changed = false;
             if (NewDefaults && Defaults.Changed.TryGetValue(biome + "|" + thing.Id, out var now) && toggle.Value != now)
+            {
                 toggle.Value = now; // still at the old default: the new one
+                changed = true;
+            }
             if (NewerDefaults && Defaults.ChangedLater.TryGetValue(biome + "|" + thing.Id, out var later) && !toggle.Value && later)
+            {
                 toggle.Value = later;
+                changed = true;
+            }
             toggle.SettingChanged += (_, __) => Changed?.Invoke();
             var icon = _config.Bind(section, name + " icon", "", new ConfigDescription(
                 $"Icon of the {thing.Name.ToLowerInvariant()} pin in the {BiomeName(biome)}: empty = by the icon style, \"game\" = " +
@@ -784,6 +841,7 @@ namespace AutoMapPins
             slot.Color = color;
             slot.Icon = icon;
             thing.Slots[index] = slot;
+            return changed;
         }
 
         // Things turn up in biomes their spawn table does not name (at a biome's edge, or inside a location); they get a

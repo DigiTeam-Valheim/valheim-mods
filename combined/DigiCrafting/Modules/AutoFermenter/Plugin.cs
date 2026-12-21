@@ -42,6 +42,9 @@ namespace AutoFermenter
         }
 
 
+        private bool _chestsUsed; // Release only what this copy took (an Awake that failed early took nothing)
+        private void OnDestroy() { if (_chestsUsed) DigiStorage.Chests.Release(); }
+
         private void Awake()
         {
             StoreRules.BindRules(Config); // the shared Chest rules (StoreRules)
@@ -55,6 +58,8 @@ namespace AutoFermenter
                 "How fast fermenters make mead: 2 = twice as fast (the game's 40 minutes become 20), 1 = normal. Needs a restart.",
                 new AcceptableValueRange<float>(0.25f, 10f)));
             PatchModule(typeof(Plugin));
+            DigiStorage.Chests.Use(); // its open-request answers and the stuck in-use fix
+            _chestsUsed = true;
         }
 
         [HarmonyPatch(typeof(Fermenter), "Awake")]
@@ -159,7 +164,9 @@ namespace AutoFermenter
                 if (view.GetZDO().GetInt(ZDOVars.s_inUse) == 1 || chest.IsInUse()) continue;
                 if (!view.IsOwner())
                 {
-                    view.ClaimOwnership();
+                    // Asked from its owner, who refuses while its window is open (ClaimOwnership took it from a player
+                    // who had just opened it and left them a stuck "in use" flag: DigiStorage.Chests).
+                    DigiStorage.Chests.Request(chest);
                     continue;
                 }
                 result.Add(chest);

@@ -34,6 +34,9 @@ namespace AutoFuel
 
         private float _timer;
 
+        private bool _chestsUsed; // Release only what this copy took (an Awake that failed early took nothing)
+        private void OnDestroy() { if (_chestsUsed) DigiStorage.Chests.Release(); }
+
         private void Awake()
         {
             StoreRules.BindRules(Config); // the shared Chest rules (StoreRules)
@@ -45,6 +48,8 @@ namespace AutoFuel
                 new AcceptableValueRange<float>(5f, 100f)));
             _message = Config.Bind("General", "Show message", false, "A line top left when fires near you were refilled (\"Fires refilled: 12 wood\").");
             PatchModule(typeof(Plugin));
+            DigiStorage.Chests.Use(); // its open-request answers and the stuck in-use fix
+            _chestsUsed = true;
             foreach (var fire in FindObjectsByType<Fireplace>(FindObjectsSortMode.None)) Fires.Add(fire);
             foreach (var chest in FindObjectsByType<Container>(FindObjectsSortMode.None)) Chests.Add(chest);
             if (ZNetScene.instance != null) BindKinds(ZNetScene.instance);
@@ -165,7 +170,9 @@ namespace AutoFuel
                 if (view.GetZDO().GetInt(ZDOVars.s_inUse) == 1 || chest.IsInUse()) continue;
                 if (!view.IsOwner())
                 {
-                    view.ClaimOwnership();
+                    // Asked from its owner, who refuses while its window is open (ClaimOwnership took it from a player
+                    // who had just opened it and left them a stuck "in use" flag: DigiStorage.Chests).
+                    DigiStorage.Chests.Request(chest);
                     continue;
                 }
                 result.Add(chest);

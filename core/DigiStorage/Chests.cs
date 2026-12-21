@@ -13,6 +13,16 @@
 //   owner with the game's own open request (the same one opening a chest sends), but without opening its window; while
 //   that answer is on its way the action waits (a craft) or asks to be repeated (a build). A chest someone has open is
 //   never touched.
+// - Stuck "in use" (2026-12-21; RyGuy, Zaddy, RENNE: players locked out of chests until someone relogged): the game marks
+//   a chest in use only on its owner's side (Container.m_inUse), and closing the window clears it only while that player
+//   is still the owner. A player who lost the chest while its window was open (our Auto stations used to take chests
+//   with ClaimOwnership; the in-use flag reaches others a second late) kept the flag; once the chest came back to them
+//   (the game hands it over when its owner leaves, or their own Auto station took it) they refused every other player's
+//   open request ("in use") until they relogged. Now the owner clears a flag its own window does not stand for (every
+//   second, and before answering a request), and the Auto stations ask with Request like the rest.
+// - An answer to our own request that came after the 2 s wait was handled by the game: a refusal showed "in use", a
+//   grant opened the chest's window out of nowhere. Our requests are now remembered for 30 s (until you open the chest
+//   yourself), so a late answer stays silent too.
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
@@ -56,6 +66,10 @@ namespace DigiStorage
             _harmony.Patch(AccessTools.Method(typeof(Container), "Awake"), postfix: new HarmonyMethod(typeof(Chests), nameof(Awoke)));
             _harmony.Patch(AccessTools.Method(typeof(Container), "RPC_OpenResponse"),
                 prefix: new HarmonyMethod(typeof(Chests), nameof(OpenResponse)) { priority = Priority.First });
+            _harmony.Patch(AccessTools.Method(typeof(Container), "CheckForChanges"), postfix: new HarmonyMethod(typeof(Chests), nameof(Heal)));
+            foreach (var rpc in new[] { "RPC_RequestOpen", "RPC_RequestStack", "RPC_RequestTakeAll" })
+                _harmony.Patch(AccessTools.Method(typeof(Container), rpc), prefix: new HarmonyMethod(typeof(Chests), nameof(Heal)) { priority = Priority.First });
+            _harmony.Patch(AccessTools.Method(typeof(Container), "Interact"), prefix: new HarmonyMethod(typeof(Chests), nameof(OwnOpen)));
             foreach (var chest in UnityEngine.Object.FindObjectsByType<Container>(FindObjectsSortMode.None)) Add(chest);
         }
 
@@ -67,6 +81,7 @@ namespace DigiStorage
             Loaded.Clear();
             Known.Clear();
             Pending.Clear();
+            Asked.Clear();
             Refused.Clear();
             _version++;
         }
@@ -335,7 +350,9 @@ namespace DigiStorage
 
         private static readonly Dictionary<Container, float> Pending = new Dictionary<Container, float>();
         private static readonly Dictionary<Container, float> Refused = new Dictionary<Container, float>();
-        private const float AnswerTime = 2f;
+        // Every request of ours (when it was sent), for 30 s: its answer is ours even when it comes after the 2 s wait.
+        private static readonly Dictionary<Container, float> Asked = new Dictionary<Container, float>();
+        private const float AnswerTime = 2f, LateAnswerTime = 30f;
 
         public static bool Ready(Container chest) =>
             chest != null && chest.m_nview != null && chest.m_nview.IsValid() && chest.m_nview.IsOwner() &&
@@ -348,6 +365,7 @@ namespace DigiStorage
             if (Pending.TryGetValue(chest, out var asked) && now - asked < AnswerTime) return;
             if (Refused.TryGetValue(chest, out var refused) && now - refused < 3f) return;
             Pending[chest] = now;
+            Asked[chest] = now;
             chest.m_nview.InvokeRPC("RPC_RequestOpen", Game.instance.GetPlayerProfile().GetPlayerID());
         }
 
@@ -368,17 +386,41 @@ namespace DigiStorage
             return waiting;
         }
 
-        // Our own request's answer: the chest is ours now (or not), but its window is not opened.
+        // Our own request's answer: the chest is ours now (or not), but its window is not opened and no "in use" shows.
         private static bool OpenResponse(Container __instance, bool granted)
         {
-            if (!Pending.ContainsKey(__instance)) return true;
-            if (granted) Pending[__instance] = UnityEngine.Time.unscaledTime; // ours as soon as its data arrives
+            if (!Asked.TryGetValue(__instance, out var asked)) return true;
+            Asked.Remove(__instance);
+            var now = UnityEngine.Time.unscaledTime;
+            if (now - asked > LateAnswerTime) return true;
+            if (granted)
+            {
+                if (Pending.ContainsKey(__instance)) Pending[__instance] = now; // ours as soon as its data arrives
+            }
             else
             {
                 Pending.Remove(__instance);
-                Refused[__instance] = UnityEngine.Time.unscaledTime;
+                Refused[__instance] = now;
             }
             return false;
+        }
+
+        // The player opens the chest themself: that answer must open the window as usual.
+        private static void OwnOpen(Container __instance)
+        {
+            Asked.Remove(__instance);
+            Pending.Remove(__instance);
+        }
+
+        // The chest is ours and marked in use, but our window does not show it: the mark is left over from a window that
+        // was open while someone else had the chest. Cleared, so others can open it again (the game's own check runs next).
+        private static void Heal(Container __instance)
+        {
+            if (__instance == null || !__instance.m_inUse || __instance.m_nview == null || !__instance.m_nview.IsValid() ||
+                !__instance.m_nview.IsOwner()) return;
+            if (InventoryGui.instance != null && InventoryGui.instance.m_currentContainer == __instance) return;
+            __instance.m_inUse = false;
+            __instance.UpdateUseVisual();
         }
     }
 }

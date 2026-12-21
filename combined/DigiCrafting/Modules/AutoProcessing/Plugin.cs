@@ -105,6 +105,9 @@ namespace AutoProcessing
         private static float _nextDropLog;
 
 
+        private bool _chestsUsed; // Release only what this copy took (an Awake that failed early took nothing)
+        private void OnDestroy() { if (_chestsUsed) DigiStorage.Chests.Release(); }
+
         private void Awake()
         {
             StoreRules.BindRules(Config); // the shared Chest rules (StoreRules)
@@ -179,6 +182,8 @@ namespace AutoProcessing
             _nests = BindHives("9 - Bird nests", "birds' nest", "birds' nests", "feathers", "feather", _feathers);
             if (migrated) TakeWindmillSettings();
             PatchModule(typeof(Plugin));
+            DigiStorage.Chests.Use(); // its open-request answers and the stuck in-use fix
+            _chestsUsed = true;
         }
 
         private HiveSettings BindHives(string section, string one, string many, string product, string single, ConfigEntry<int> capacity) => new HiveSettings
@@ -859,7 +864,9 @@ namespace AutoProcessing
                 if (view.GetZDO().GetInt(ZDOVars.s_inUse) == 1 || chest.IsInUse()) continue;
                 if (!view.IsOwner())
                 {
-                    view.ClaimOwnership();
+                    // Asked from its owner, who refuses while its window is open (ClaimOwnership took it from a player
+                    // who had just opened it and left them a stuck "in use" flag: DigiStorage.Chests).
+                    DigiStorage.Chests.Request(chest);
                     continue;
                 }
                 result.Add(chest);
