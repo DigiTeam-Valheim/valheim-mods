@@ -85,8 +85,18 @@ namespace AutoMapPins
 
         // Epic Loot's mark on the chest of a treasure map: one of the world's chests, with the buyer as its creator.
         private static readonly int MapChestMark = "TreasureMapChest.Biome".GetStableHashCode();
+        private static int _epicLoot = -1;
+        private static bool HasEpicLoot
+        {
+            get
+            {
+                if (_epicLoot < 0) _epicLoot = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("randyknapp.mods.epicloot") ? 1 : 0;
+                return _epicLoot == 1;
+            }
+        }
 
-        private static bool IsMapChest(Thing thing, ZDO zdo) => thing.Kind == Kind.Chest && !string.IsNullOrEmpty(zdo.GetString(MapChestMark));
+        private static bool IsMapChest(Thing thing, ZDO zdo) =>
+            HasEpicLoot && thing.Kind == Kind.Chest && !string.IsNullOrEmpty(zdo.GetString(MapChestMark));
 
         [HarmonyPatch(typeof(Location), "Awake")]
         [HarmonyPostfix]
@@ -109,10 +119,10 @@ namespace AutoMapPins
         {
             _swept = true;
             if (ZNetScene.instance != null)
-                foreach (var pair in Instances(ZNetScene.instance).ToList()) ObjectLoaded(pair.Key, pair.Value);
+                foreach (var pair in Instances(ZNetScene.instance)) ObjectLoaded(pair.Key, pair.Value);
             var locations = AllLocations();
             if (locations != null)
-                foreach (var location in locations.ToList()) LocationLoaded(location);
+                for (var i = 0; i < locations.Count; i++) LocationLoaded(locations[i]);
             foreach (var portal in UnityEngine.Object.FindObjectsByType<TeleportWorld>(FindObjectsSortMode.None)) PortalLoaded(portal);
         }
 
@@ -282,17 +292,46 @@ namespace AutoMapPins
         private static void IdentifySpawners()
         {
             var unknown = Records.All.Where(r => r.Thing == Catalog.SpawnerId && !r.Deleted).ToList();
-            if (unknown.Count == 0) return;
+            if (unknown.Count == 0 || ScannedSpawners.Count == 0) return;
             var best = new Dictionary<Record, KeyValuePair<float, ZDO>>();
-            foreach (var zdo in ScannedSpawners)
+            if (unknown.Count <= 16)
             {
-                var thing = Catalog.ForPrefab(zdo.GetPrefab());
-                var at = zdo.GetPosition();
+                foreach (var zdo in ScannedSpawners)
+                {
+                    var thing = Catalog.ForPrefab(zdo.GetPrefab());
+                    var at = zdo.GetPosition();
+                    foreach (var record in unknown)
+                    {
+                        var distance = Utils.DistanceXZ(record.Pos, at);
+                        if (distance <= thing.Spacing && (!best.TryGetValue(record, out var found) || distance < found.Key))
+                            best[record] = new KeyValuePair<float, ZDO>(distance, zdo);
+                    }
+                }
+            }
+            else
+            {
+                var grid = new Dictionary<long, List<Record>>();
                 foreach (var record in unknown)
                 {
-                    var distance = Utils.DistanceXZ(record.Pos, at);
-                    if (distance <= thing.Spacing && (!best.TryGetValue(record, out var found) || distance < found.Key))
-                        best[record] = new KeyValuePair<float, ZDO>(distance, zdo);
+                    var cell = ((long)Mathf.FloorToInt(record.Pos.x / ScanCell) << 32) ^ (uint)Mathf.FloorToInt(record.Pos.z / ScanCell);
+                    if (!grid.TryGetValue(cell, out var list)) grid[cell] = list = new List<Record>();
+                    list.Add(record);
+                }
+                foreach (var zdo in ScannedSpawners)
+                {
+                    var thing = Catalog.ForPrefab(zdo.GetPrefab());
+                    var at = zdo.GetPosition();
+                    var reach = Mathf.CeilToInt(thing.Spacing / ScanCell);
+                    int cx = Mathf.FloorToInt(at.x / ScanCell), cz = Mathf.FloorToInt(at.z / ScanCell);
+                    for (var x = cx - reach; x <= cx + reach; x++)
+                        for (var z = cz - reach; z <= cz + reach; z++)
+                            if (grid.TryGetValue(((long)x << 32) ^ (uint)z, out var list))
+                                foreach (var record in list)
+                                {
+                                    var distance = Utils.DistanceXZ(record.Pos, at);
+                                    if (distance <= thing.Spacing && (!best.TryGetValue(record, out var found) || distance < found.Key))
+                                        best[record] = new KeyValuePair<float, ZDO>(distance, zdo);
+                                }
                 }
             }
             var doubles = 0;
@@ -429,25 +468,56 @@ namespace AutoMapPins
         {
             ClearScan();
             if (!ZNet.instance.IsServer()) return;
-            var wanted = new HashSet<string>();
+            var needSpawners = false;
+            var wantDeposits = false;
+            var wantSpawners = false;
+            var wantIds = new HashSet<string>();
             foreach (var record in Records.All)
             {
+                if (record.Thing == Catalog.SpawnerId && !record.Deleted) needSpawners = true;
                 var thing = Catalog.Get(record.Thing);
-                if (thing != null && Checked(thing)) wanted.Add(KeyOf(thing));
+                if (thing == null || !Checked(thing)) continue;
+                if (thing.Kind == Kind.Deposit) wantDeposits = true;
+                else if (thing.Kind == Kind.Spawner) wantSpawners = true;
+                else wantIds.Add(thing.Id);
             }
+            var needBuilds = Plugin.AutoPinning;
+            var needObjects = wantDeposits || wantSpawners || wantIds.Count > 0;
+            if (!needSpawners && !needBuilds && !needObjects)
+            {
+                _scanned = true;
+                return;
+            }
+            var mapChest = HasEpicLoot ? Catalog.Get(Catalog.MapChestId) : null;
+            var depositCells = wantDeposits ? new Dictionary<long, List<Vector3>>() : null;
+            var spawnerCells = wantSpawners ? new Dictionary<long, List<Vector3>>() : null;
+            if (depositCells != null) ScannedObjects["deposit"] = depositCells;
+            if (spawnerCells != null) ScannedObjects[Catalog.SpawnerId] = spawnerCells;
             foreach (var zdo in AllObjects(ZDOMan.instance).Values)
             {
                 var thing = Catalog.ForPrefab(zdo.GetPrefab());
                 if (thing == null) continue;
-                if (IsMapChest(thing, zdo)) thing = Catalog.Get(Catalog.MapChestId) ?? thing;
-                if (thing.Kind == Kind.Spawner && thing.Id != Catalog.SpawnerId && zdo.GetLong(ZDOVars.s_creator) == 0L) ScannedSpawners.Add(zdo);
-                if (thing.Kind == Kind.Built) ScannedBuilds.Add(zdo);
-                if (!Checked(thing)) continue;
-                var key = KeyOf(thing);
-                if (!wanted.Contains(key)) continue;
-                if (thing.Kind == Kind.Plant && thing.RespawnMinutes <= 0f && zdo.GetBool(ZDOVars.s_picked)) continue;
+                if (mapChest != null && thing.Kind == Kind.Chest && !string.IsNullOrEmpty(zdo.GetString(MapChestMark))) thing = mapChest;
+                var kind = thing.Kind;
+                if (needSpawners && kind == Kind.Spawner && thing.Id != Catalog.SpawnerId && zdo.GetLong(ZDOVars.s_creator) == 0L)
+                    ScannedSpawners.Add(zdo);
+                if (needBuilds && kind == Kind.Built) ScannedBuilds.Add(zdo);
+                if (!needObjects) continue;
+                Dictionary<long, List<Vector3>> cells;
+                if (kind == Kind.Deposit)
+                {
+                    if (depositCells == null) continue;
+                    cells = depositCells;
+                }
+                else if (kind == Kind.Spawner)
+                {
+                    if (spawnerCells == null) continue;
+                    cells = spawnerCells;
+                }
+                else if (kind == Kind.Place || kind == Kind.Portal || !wantIds.Contains(thing.Id)) continue;
+                else if (!ScannedObjects.TryGetValue(thing.Id, out cells)) ScannedObjects[thing.Id] = cells = new Dictionary<long, List<Vector3>>();
+                if (kind == Kind.Plant && thing.RespawnMinutes <= 0f && zdo.GetBool(ZDOVars.s_picked)) continue;
                 var at = zdo.GetPosition();
-                if (!ScannedObjects.TryGetValue(key, out var cells)) ScannedObjects[key] = cells = new Dictionary<long, List<Vector3>>();
                 var cell = ((long)Mathf.FloorToInt(at.x / ScanCell) << 32) ^ (uint)Mathf.FloorToInt(at.z / ScanCell);
                 if (!cells.TryGetValue(cell, out var list)) cells[cell] = list = new List<Vector3>();
                 list.Add(at);
@@ -547,9 +617,10 @@ namespace AutoMapPins
         private static void MergeDoubles()
         {
             var merged = 0;
+            var removed = new HashSet<Record>();
             foreach (var record in Records.All.ToList())
             {
-                if (!Records.All.Contains(record)) continue;
+                if (removed.Contains(record)) continue;
                 var thing = record.IsPortal ? null : Catalog.Get(record.Thing);
                 if (thing == null && !record.IsPortal) continue;
                 var twin = record.IsPortal
@@ -558,6 +629,7 @@ namespace AutoMapPins
                 if (twin == null) continue;
                 var members = twin.Members.ToList();
                 record.Deleted |= twin.Deleted;
+                removed.Add(twin);
                 Gone(twin);
                 foreach (var id in members) Records.AddMember(record, id);
                 MapPins.Refresh(record);

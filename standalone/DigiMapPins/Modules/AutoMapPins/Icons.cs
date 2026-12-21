@@ -16,6 +16,29 @@ namespace AutoMapPins
         private static readonly Dictionary<Sprite, Color> Averages = new Dictionary<Sprite, Color>();
         private static readonly System.Reflection.MethodInfo GetSprite = AccessTools.Method(typeof(Minimap), "GetSprite");
 
+        private const int AvgSize = 16;
+        private static RenderTexture _avgTarget;
+        private static Texture2D _avgCopy;
+        private static bool _avgBatch;
+
+        // Reuses one small RenderTexture + Texture2D while preparing many icons in a row.
+        internal static void BeginBatch() => _avgBatch = true;
+
+        internal static void EndBatch()
+        {
+            _avgBatch = false;
+            if (_avgTarget != null)
+            {
+                RenderTexture.ReleaseTemporary(_avgTarget);
+                _avgTarget = null;
+            }
+            if (_avgCopy != null)
+            {
+                UnityEngine.Object.Destroy(_avgCopy);
+                _avgCopy = null;
+            }
+        }
+
         // A thing's game icon; a thing without one shows its white icon (never the map's plain round pin).
         internal static void Prepare(Thing thing)
         {
@@ -32,6 +55,14 @@ namespace AutoMapPins
         internal static Sprite Find(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
+            if (Found.TryGetValue(name, out var cached) && cached != null) return cached;
+            var sprite = FindUncached(name);
+            if (sprite != null) Found[name] = sprite;
+            return sprite;
+        }
+
+        private static Sprite FindUncached(string name)
+        {
             if (name.StartsWith("loc:", System.StringComparison.Ordinal))
             {
                 if (Minimap.instance == null) return null;
@@ -77,6 +108,65 @@ namespace AutoMapPins
                 copy.SetPixels32(pixels);
                 copy.Apply();
                 white = Sprite.Create(copy, new Rect(0f, 0f, copy.width, copy.height), new Vector2(0.5f, 0.5f), sprite.pixelsPerUnit);
+                if (!Averages.ContainsKey(sprite))
+                {
+                    if (weight > 0f)
+                    {
+                        var c = new Color(r / weight / 255f, g / weight / 255f, b / weight / 255f, 1f);
+                        var max = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
+                        average = max > 0.05f ? new Color(c.r / max, c.g / max, c.b / max, 1f) : Color.white;
+                    }
+                    Averages[sprite] = average;
+                }
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Log?.LogWarning($"Could not make a white icon from {sprite.name}: {e.Message}");
+                if (!Averages.ContainsKey(sprite)) Averages[sprite] = average;
+            }
+            WhiteCopies[sprite] = white;
+            return white;
+        }
+
+        // Works out the icon's average bright colour without creating an unused white copy texture.
+        internal static Color Average(Sprite sprite)
+        {
+            if (sprite == null) return Color.white;
+            if (Averages.TryGetValue(sprite, out var cached)) return cached;
+            var average = Color.white;
+            RenderTexture target = null;
+            Texture2D copy = null;
+            var previous = RenderTexture.active;
+            try
+            {
+                var texture = sprite.texture;
+                var area = sprite.textureRect;
+                if (_avgBatch)
+                {
+                    if (_avgTarget == null) _avgTarget = RenderTexture.GetTemporary(AvgSize, AvgSize, 0, RenderTextureFormat.ARGB32);
+                    if (_avgCopy == null) _avgCopy = new Texture2D(AvgSize, AvgSize, TextureFormat.RGBA32, false);
+                    target = _avgTarget;
+                    copy = _avgCopy;
+                }
+                else
+                {
+                    target = RenderTexture.GetTemporary(AvgSize, AvgSize, 0, RenderTextureFormat.ARGB32);
+                    copy = new Texture2D(AvgSize, AvgSize, TextureFormat.RGBA32, false);
+                }
+                Graphics.Blit(texture, target, new Vector2(area.width / texture.width, area.height / texture.height),
+                    new Vector2(area.x / texture.width, area.y / texture.height));
+                RenderTexture.active = target;
+                copy.ReadPixels(new Rect(0f, 0f, AvgSize, AvgSize), 0, 0, false);
+                var pixels = copy.GetPixels32();
+                float r = 0f, g = 0f, b = 0f, weight = 0f;
+                for (var i = 0; i < pixels.Length; i++)
+                {
+                    var a = pixels[i].a / 255f;
+                    if (a > 0.3f)
+                    {
+                        r += pixels[i].r * a; g += pixels[i].g * a; b += pixels[i].b * a; weight += a;
+                    }
+                }
                 if (weight > 0f)
                 {
                     var c = new Color(r / weight / 255f, g / weight / 255f, b / weight / 255f, 1f);
@@ -86,22 +176,23 @@ namespace AutoMapPins
             }
             catch (System.Exception e)
             {
-                Plugin.Log?.LogWarning($"Could not make a white icon from {sprite.name}: {e.Message}");
+                Plugin.Log?.LogWarning($"Could not read icon colour from {sprite.name}: {e.Message}");
             }
-            WhiteCopies[sprite] = white;
+            finally
+            {
+                RenderTexture.active = previous;
+                if (!_avgBatch)
+                {
+                    if (target != null) RenderTexture.ReleaseTemporary(target);
+                    if (copy != null) UnityEngine.Object.Destroy(copy);
+                }
+            }
             Averages[sprite] = average;
-            return white;
-        }
-
-        internal static Color Average(Sprite sprite)
-        {
-            if (sprite == null) return Color.white;
-            White(sprite);
-            return Averages.TryGetValue(sprite, out var color) ? color : Color.white;
+            return average;
         }
 
         // Icons are not readable from code, so the sprite's part of its texture (only that part, not the whole sheet it
-        // is on) is drawn into a render texture of its own size and read back.
+        // is on) is drawn into a render texture of its own size and read back (without uploading back: callers modify and Apply).
         private static Texture2D Read(Sprite sprite)
         {
             var texture = sprite.texture;
@@ -115,8 +206,7 @@ namespace AutoMapPins
                     new Vector2(area.x / texture.width, area.y / texture.height));
                 RenderTexture.active = target;
                 var copy = new Texture2D(width, height, TextureFormat.RGBA32, false);
-                copy.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
-                copy.Apply();
+                copy.ReadPixels(new Rect(0f, 0f, width, height), 0, 0, false);
                 return copy;
             }
             finally
@@ -243,6 +333,27 @@ namespace AutoMapPins
         // --- Shadows and glows ----------------------------------------------------------------------------------
 
         private static readonly Dictionary<string, Sprite> Haloed = new Dictionary<string, Sprite>();
+        private struct HaloOffset { public int Dx, Dy; public float Weight; }
+        private static readonly Dictionary<int, HaloOffset[]> HaloKernels = new Dictionary<int, HaloOffset[]>();
+
+        private static HaloOffset[] HaloKernel(int reach)
+        {
+            if (HaloKernels.TryGetValue(reach, out var kernel)) return kernel;
+            var list = new List<HaloOffset>((reach * 2 + 1) * (reach * 2 + 1));
+            var inv = 1f / (reach + 1f);
+            for (var dy = -reach; dy <= reach; dy++)
+                for (var dx = -reach; dx <= reach; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    var d = Mathf.Sqrt(dx * dx + dy * dy);
+                    if (d > reach) continue;
+                    var fall = 1f - d * inv;
+                    list.Add(new HaloOffset { Dx = dx, Dy = dy, Weight = fall * fall });
+                }
+            kernel = list.ToArray();
+            HaloKernels[reach] = kernel;
+            return kernel;
+        }
 
         // A game icon as it shows on the map: as the game draws it; a boss altar's trophy on a soft dark shadow (it stands
         // out; boss pins are also bigger).
@@ -263,32 +374,63 @@ namespace AutoMapPins
                 int w = copy.width, h = copy.height;
                 var source = copy.GetPixels32();
                 var reach = Mathf.Max(3, w / 11);
-                var result = new Color32[source.Length];
+                var kernel = HaloKernel(reach);
+                var haloMap = new float[source.Length];
+                // Push alpha only from non-empty, non-interior pixels: a fully opaque pixel surrounded by opaque 8-neighbors
+                // is always strictly further from every external pixel than one of those neighbors.
                 for (var y = 0; y < h; y++)
+                {
+                    var row = y * w;
+                    var hasUp = y > 0;
+                    var hasDown = y < h - 1;
                     for (var x = 0; x < w; x++)
                     {
-                        var i = y * w + x;
-                        var own = (Color)source[i];
-                        // The halo here: the strongest neighbour, fading with its distance (a soft edge, not a line).
-                        var halo = 0f;
-                        if (own.a < 0.99f)
-                            for (var dy = -reach; dy <= reach; dy++)
-                                for (var dx = -reach; dx <= reach; dx++)
-                                {
-                                    int nx = x + dx, ny = y + dy;
-                                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                                    var d = Mathf.Sqrt(dx * dx + dy * dy);
-                                    if (d > reach) continue;
-                                    var fall = 1f - d / (reach + 1f);
-                                    halo = Mathf.Max(halo, source[ny * w + nx].a / 255f * fall * fall);
-                                }
-                        halo *= color.a;
-                        var a = own.a + halo * (1f - own.a);
-                        var under = halo * (1f - own.a);
-                        result[i] = a <= 0f ? new Color32(0, 0, 0, 0)
-                            : (Color32)new Color((own.r * own.a + color.r * under) / a, (own.g * own.a + color.g * under) / a,
-                                (own.b * own.a + color.b * under) / a, a);
+                        var i = row + x;
+                        var sa = source[i].a;
+                        if (sa == 0) continue;
+                        if (sa == 255)
+                        {
+                            var left = x == 0 || source[i - 1].a == 255;
+                            var right = x == w - 1 || source[i + 1].a == 255;
+                            var up = !hasUp || (source[i - w].a == 255 && (x == 0 || source[i - w - 1].a == 255) && (x == w - 1 || source[i - w + 1].a == 255));
+                            var down = !hasDown || (source[i + w].a == 255 && (x == 0 || source[i + w - 1].a == 255) && (x == w - 1 || source[i + w + 1].a == 255));
+                            if (left && right && up && down) continue;
+                        }
+                        var aNorm = sa * (1f / 255f);
+                        for (var k = 0; k < kernel.Length; k++)
+                        {
+                            var o = kernel[k];
+                            int nx = x + o.Dx, ny = y + o.Dy;
+                            if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
+                            var ni = ny * w + nx;
+                            if (source[ni].a >= 253) continue;
+                            var v = aNorm * o.Weight;
+                            if (v > haloMap[ni]) haloMap[ni] = v;
+                        }
                     }
+                }
+                var result = new Color32[source.Length];
+                for (var i = 0; i < source.Length; i++)
+                {
+                    var src = source[i];
+                    if (src.a >= 253)
+                    {
+                        result[i] = src;
+                        continue;
+                    }
+                    var halo = haloMap[i] * color.a;
+                    if (src.a == 0 && halo <= 0f)
+                    {
+                        result[i] = new Color32(0, 0, 0, 0);
+                        continue;
+                    }
+                    var own = (Color)src;
+                    var under = halo * (1f - own.a);
+                    var a = own.a + under;
+                    result[i] = a <= 0f ? new Color32(0, 0, 0, 0)
+                        : (Color32)new Color((own.r * own.a + color.r * under) / a, (own.g * own.a + color.g * under) / a,
+                            (own.b * own.a + color.b * under) / a, a);
+                }
                 copy.SetPixels32(result);
                 copy.Apply();
                 shown = Sprite.Create(copy, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), sprite.pixelsPerUnit);

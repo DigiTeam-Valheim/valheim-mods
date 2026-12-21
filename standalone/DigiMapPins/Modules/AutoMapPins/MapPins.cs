@@ -133,9 +133,20 @@ namespace AutoMapPins
         {
             if (!Ready()) return;
             var current = new HashSet<Record>(Records.All);
-            foreach (var record in new List<Record>(Pins.Keys))
-                if (!current.Contains(record)) Take(record, Pins[record]);
-            foreach (var record in Records.All) Refresh(record);
+            List<Record> stale = null;
+            foreach (var record in Pins.Keys)
+                if (!current.Contains(record)) (stale ?? (stale = new List<Record>())).Add(record);
+            if (stale != null)
+                foreach (var record in stale) Take(record, Pins[record]);
+            BeginOtherPinGrid();
+            try
+            {
+                foreach (var record in Records.All) Refresh(record);
+            }
+            finally
+            {
+                EndOtherPinGrid();
+            }
             Restyle();
         }
 
@@ -192,8 +203,16 @@ namespace AutoMapPins
             PlacesChanged = false;
             if (!Ready()) return;
             DropCopies();
-            foreach (var record in Records.All)
-                if (!record.IsPortal && Catalog.Get(record.Thing)?.Kind == Kind.Place) Refresh(record);
+            BeginOtherPinGrid();
+            try
+            {
+                foreach (var record in Records.All)
+                    if (!record.IsPortal && Catalog.Get(record.Thing)?.Kind == Kind.Place) Refresh(record);
+            }
+            finally
+            {
+                EndOtherPinGrid();
+            }
         }
 
         // A plain round pin (the map's "Icon3", a white dot) with the name of a thing that this mod has pinned right there
@@ -247,14 +266,53 @@ namespace AutoMapPins
             return record != null && !record.Deleted ? record : null;
         }
 
+        // Temporary spatial index of non-mod marking pins during batch refreshes (RefreshAll / RefreshPlaces).
+        private const float PinCell = 64f;
+        private static Dictionary<long, List<Minimap.PinData>> _otherPinGrid;
+
+        private static void BeginOtherPinGrid()
+        {
+            if (Minimap.instance == null) return;
+            var grid = new Dictionary<long, List<Minimap.PinData>>();
+            foreach (var pin in AllPins(Minimap.instance))
+            {
+                if (ByPin.ContainsKey(pin) || !Marks(pin)) continue;
+                var cell = ((long)Mathf.FloorToInt(pin.m_pos.x / PinCell) << 32) ^ (uint)Mathf.FloorToInt(pin.m_pos.z / PinCell);
+                if (!grid.TryGetValue(cell, out var list)) grid[cell] = list = new List<Minimap.PinData>();
+                list.Add(pin);
+            }
+            _otherPinGrid = grid;
+        }
+
+        private static void EndOtherPinGrid() => _otherPinGrid = null;
+
         // A pin of someone else close by (yours, a vegvisir's boss pin, Hildir's, a cartography table's): the place is
         // already marked. Death markers and the bed do not count.
         internal static bool OtherPinNear(Vector3 pos, float radius, bool bossPins = true)
         {
             if (Minimap.instance == null) return false;
+            var radiusSq = radius * radius;
+            if (_otherPinGrid != null)
+            {
+                var reach = Mathf.CeilToInt(radius / PinCell);
+                int cx = Mathf.FloorToInt(pos.x / PinCell), cz = Mathf.FloorToInt(pos.z / PinCell);
+                for (var x = cx - reach; x <= cx + reach; x++)
+                    for (var z = cz - reach; z <= cz + reach; z++)
+                        if (_otherPinGrid.TryGetValue(((long)x << 32) ^ (uint)z, out var list))
+                            foreach (var pin in list)
+                            {
+                                if (!bossPins && pin.m_type == Minimap.PinType.Boss) continue;
+                                float dx = pin.m_pos.x - pos.x, dz = pin.m_pos.z - pos.z;
+                                if (dx * dx + dz * dz < radiusSq) return true;
+                            }
+                return false;
+            }
             foreach (var pin in AllPins(Minimap.instance))
-                if (!ByPin.ContainsKey(pin) && Utils.DistanceXZ(pin.m_pos, pos) < radius && Marks(pin) &&
-                    (bossPins || pin.m_type != Minimap.PinType.Boss)) return true;
+                if (!ByPin.ContainsKey(pin) && (bossPins || pin.m_type != Minimap.PinType.Boss) && Marks(pin))
+                {
+                    float dx = pin.m_pos.x - pos.x, dz = pin.m_pos.z - pos.z;
+                    if (dx * dx + dz * dz < radiusSq) return true;
+                }
             return false;
         }
 
