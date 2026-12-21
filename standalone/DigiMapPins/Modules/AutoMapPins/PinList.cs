@@ -37,10 +37,12 @@ namespace AutoMapPins
             if (w == null) return;
             w.OverMap = true;
             _window = w;
-            // On the left of the map, so the map stays in view.
-            var canvas = w.Panel.GetComponentInParent<Canvas>();
-            var half = canvas != null ? ((RectTransform)canvas.transform).rect.width / 2f : 960f;
-            w.Panel.anchoredPosition = new Vector2(-Mathf.Max(0f, half - Width / 2f - 70f), 0f);
+            // On the left of the map, so the map stays in view: anchored to the left edge, 70 from it. (It was placed from
+            // the window canvas' width, read in the frame the canvas is made, before the game's UI scale applies: at 1440p
+            // that width was in screen pixels, and the window sat far off the left edge. KursatK1, 2026-12-21.)
+            w.Panel.anchorMin = w.Panel.anchorMax = new Vector2(0f, 0.5f);
+            w.Panel.pivot = new Vector2(0f, 0.5f);
+            w.Panel.anchoredPosition = new Vector2(70f, 0f);
             var search = Windows.SearchBox(w.Panel, Windows.Pad, 104f, 340f, 38f, Lang.T("Search a kind..."));
             w.Search = search; // while typing in it, no key reaches the game (M would close the map)
             search.text = _query;
