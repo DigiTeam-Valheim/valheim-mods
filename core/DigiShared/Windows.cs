@@ -60,7 +60,7 @@ namespace DigiShared
             var names = new[] { "GetKey", "GetKeyDown", "GetKeyUp", "GetButton", "GetButtonDown", "GetButtonUp" };
             foreach (var method in typeof(ZInput).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
                 if (method.ReturnType == typeof(bool) && Array.IndexOf(names, method.Name) >= 0) harmony.Patch(method, prefix: noKeys);
-            var unityInput = AccessTools.TypeByName("UnityEngine.Input"); // by name: not every mod references its assembly
+            var unityInput = Type.GetType("UnityEngine.Input, UnityEngine.InputLegacyModule") ?? AccessTools.TypeByName("UnityEngine.Input"); // direct load avoids scanning all assemblies
             if (unityInput != null)
                 foreach (var method in unityInput.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
                     if (method.ReturnType == typeof(bool) && method.Name.StartsWith("GetKey", StringComparison.Ordinal) && Array.IndexOf(names, method.Name) >= 0)

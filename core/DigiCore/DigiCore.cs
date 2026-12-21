@@ -82,59 +82,70 @@ namespace DigiCore
         private readonly Dictionary<ModuleInfo, DigiModule> _running = new Dictionary<ModuleInfo, DigiModule>();
         private readonly Dictionary<ModuleInfo, ConfigEntry<bool>> _switches = new Dictionary<ModuleInfo, ConfigEntry<bool>>();
         private HashSet<string> _migrated;
+        private bool _starting;
         private string MigratedFile => Path.Combine(Paths.ConfigPath, Info.Metadata.GUID + ".migrated.txt");
 
         protected virtual void Awake()
         {
-            Config.SaveOnConfigSet = true;
-            Config.Save(); // the file exists from the start (old per-mod migration code then leaves it alone)
-            _migrated = File.Exists(MigratedFile)
-                ? new HashSet<string>(File.ReadAllLines(MigratedFile).Select(l => l.Trim()).Where(l => l.Length > 0))
-                : new HashSet<string>();
-            var firstRun = !_migrated.Contains("#switches");
-
-            if (Standalone)
+            var prevSave = Config.SaveOnConfigSet;
+            Config.SaveOnConfigSet = false;
+            _starting = true;
+            try
             {
+                _migrated = File.Exists(MigratedFile)
+                    ? new HashSet<string>(File.ReadAllLines(MigratedFile).Select(l => l.Trim()).Where(l => l.Length > 0))
+                    : new HashSet<string>();
+                var firstRun = !_migrated.Contains("#switches");
+
+                if (Standalone)
+                {
+                    foreach (var module in Modules)
+                    {
+                        var needs = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
+                        if (needs.Count > 0)
+                            Logger.LogWarning($"{module.Title}: not started, needs " +
+                                              string.Join(" and ", needs.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r)) + ".");
+                        else StartModule(module);
+                    }
+                    return;
+                }
+
                 foreach (var module in Modules)
                 {
-                    var needs = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
-                    if (needs.Count > 0)
-                        Logger.LogWarning($"{module.Title}: not started, needs " +
-                                          string.Join(" and ", needs.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r)) + ".");
-                    else StartModule(module);
+                    var missing = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
+                    var note = module.Requires.Length == 0 ? "" :
+                        $" Needs {string.Join(" and ", module.Requires.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r))}.";
+                    var entry = Config.Bind(ModulesSection, module.Title, module.DefaultOn, $"{module.Description}{note}");
+                    // Upgrading from the separate mods: a sub-mod you used before starts switched on.
+                    if (firstRun && !module.DefaultOn && File.Exists(OldConfigPath(module))) entry.Value = true;
+                    // Renamed: the old switch (still in the file, BepInEx keeps unknown entries) carries over once.
+                    if (module.FormerTitle != null && !_migrated.Contains("#renamed:" + module.FormerTitle))
+                    {
+                        if (File.Exists(Config.ConfigFilePath) &&
+                            ReadCfg(Config.ConfigFilePath).TryGetValue(ModulesSection + "\n" + module.FormerTitle, out var was) &&
+                            bool.TryParse(was, out var wasOn))
+                            entry.Value = wasOn;
+                        Remember("#renamed:" + module.FormerTitle);
+                    }
+                    if (module.OffOnce && !_migrated.Contains("#off:" + module.OldGuid))
+                    {
+                        entry.Value = false;
+                        Remember("#off:" + module.OldGuid);
+                    }
+                    _switches[module] = entry;
+                    var captured = module;
+                    entry.SettingChanged += (_, __) => Apply(captured);
+                    if (missing.Count > 0) Logger.LogInfo($"{module.Title}: off, needs {string.Join(", ", missing)}.");
                 }
-                return;
+                if (firstRun) Remember("#switches");
+                foreach (var module in Modules) Apply(module);
             }
-
-            foreach (var module in Modules)
+            finally
             {
-                var missing = module.Requires.Where(r => !Chainloader.PluginInfos.ContainsKey(r)).ToList();
-                var note = module.Requires.Length == 0 ? "" :
-                    $" Needs {string.Join(" and ", module.Requires.Select(r => RequirementNames.TryGetValue(r, out var n) ? n : r))}.";
-                var entry = Config.Bind(ModulesSection, module.Title, module.DefaultOn, $"{module.Description}{note}");
-                // Upgrading from the separate mods: a sub-mod you used before starts switched on.
-                if (firstRun && !module.DefaultOn && File.Exists(OldConfigPath(module))) entry.Value = true;
-                // Renamed: the old switch (still in the file, BepInEx keeps unknown entries) carries over once.
-                if (module.FormerTitle != null && !_migrated.Contains("#renamed:" + module.FormerTitle))
-                {
-                    if (File.Exists(Config.ConfigFilePath) &&
-                        ReadCfg(Config.ConfigFilePath).TryGetValue(ModulesSection + "\n" + module.FormerTitle, out var was) &&
-                        bool.TryParse(was, out var wasOn))
-                        entry.Value = wasOn;
-                    Remember("#renamed:" + module.FormerTitle);
-                }
-                if (module.OffOnce && !_migrated.Contains("#off:" + module.OldGuid))
-                {
-                    entry.Value = false;
-                    Remember("#off:" + module.OldGuid);
-                }
-                _switches[module] = entry;
-                var captured = module;
-                entry.SettingChanged += (_, __) => Apply(captured);
-                if (missing.Count > 0) Logger.LogInfo($"{module.Title}: off, needs {string.Join(", ", missing)}.");
+                _starting = false;
+                Config.SaveOnConfigSet = prevSave;
+                Config.Save(); // save all bound entries in one write (also ensures the file exists from the start)
             }
-            if (firstRun) Remember("#switches");
-            foreach (var module in Modules) Apply(module);
         }
 
         private void Start()
@@ -297,7 +308,7 @@ namespace DigiCore
                 StartingHost = null;
                 StartingModule = null;
             }
-            SettingOrder.Apply(Config);
+            if (!_starting) SettingOrder.Apply(Config); // during Awake, Start() applies order once for all modules
         }
 
         // Copies the module's settings from its old settings file, once.
@@ -424,6 +435,7 @@ namespace DigiCore
         private readonly ConfigFile _file;
         private readonly string _prefix;
         internal readonly List<Bound> Entries = new List<Bound>();
+        private readonly HashSet<string> _entryKeys = new HashSet<string>();
 
         internal ModuleConfig(ConfigFile file, string title)
         {
@@ -443,7 +455,7 @@ namespace DigiCore
             section = Clean(section);
             key = Clean(key);
             var entry = _file.Bind(_prefix + section, key, defaultValue, configDescription);
-            if (!Entries.Any(b => b.Section == section && b.Key == key)) Entries.Add(new Bound { Section = section, Key = key, Entry = entry });
+            if (_entryKeys.Add(section + "\n" + key)) Entries.Add(new Bound { Section = section, Key = key, Entry = entry });
             return entry;
         }
 
