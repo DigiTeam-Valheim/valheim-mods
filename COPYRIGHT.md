@@ -22,6 +22,4 @@ engine, BepInEx, Harmony or those other mods.
 ## What the license does not cover
 
 - The third-party material listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which keeps its own license.
-- KursatKonak's speed-ups in Auto Map Pins (`standalone/DigiMapPins`, from pull request #2), until KursatKonak has agreed
-  to this license. This line is removed once they have.
 - Valheim itself. Valheim belongs to Iron Gate AB; these mods are unofficial and contain none of the game's files.
