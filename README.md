@@ -1,6 +1,6 @@
 # DigiTeam Valheim mods
 
-The source code of DigiTeam's BepInEx mods for Valheim, published for reading and reviewing. Download the mods from
+The source code of DigiTeam's BepInEx mods for Valheim, open source under the GPLv3. Download the mods from
 their official pages: [Thunderstore](https://thunderstore.io/c/valheim/p/DigiTeam/) or
 [Hexium](https://valheim.hexium.gg) (team DigiTeam). Questions, bugs and ideas:
 [our Discord](https://discord.gg/haSwxPa9GU).
@@ -20,5 +20,7 @@ their official pages: [Thunderstore](https://thunderstore.io/c/valheim/p/DigiTea
 game's `BepInEx\plugins`. Then `dotnet build -c Release` in a mod's folder.
 
 ## License
-All rights reserved: see [LICENSE](LICENSE). Reading and reviewing are welcome; please do not re-upload the mods or
-builds of this code.
+[GNU General Public License v3.0](LICENSE): you may use, change and share this code. If you share your version, share its
+source under the same license and keep the copyright notices. [COPYRIGHT.md](COPYRIGHT.md) adds the permission to combine
+it with Valheim and other mods. Some pictures and one sub-mod come from others, under their own licenses:
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
