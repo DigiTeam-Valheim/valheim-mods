@@ -16,8 +16,12 @@ their official pages: [Thunderstore](https://thunderstore.io/c/valheim/p/DigiTea
 
 ## Building
 .NET SDK 8 and a Valheim install with BepInEx. Each project expects the game in its `ValheimDir`
-(`C:\Program Files (x86)\Steam\steamapps\common\Valheim`); Epic Loot Addons also needs Epic Loot 0.15.6 in the
+(`C:\Program Files (x86)\Steam\steamapps\common\Valheim`); Epic Loot Addons also needs Epic Loot 0.16.3 in the
 game's `BepInEx\plugins`. Then `dotnet build -c Release` in a mod's folder.
+
+## Contributing
+Pull requests and issues are welcome. This repository is an export of our main source, so accepted changes are ported by
+hand, tested in the game and credited in the changelog. Maintained by [Digi4269](https://github.com/Digi4269).
 
 ## License
 [GNU General Public License v3.0](LICENSE): you may use, change and share this code. If you share your version, share its
