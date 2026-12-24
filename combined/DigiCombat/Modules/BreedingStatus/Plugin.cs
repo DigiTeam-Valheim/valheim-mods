@@ -2,6 +2,7 @@
 // tamed, fed, not alerted, fewer than m_maxCreatures adults + offspring of its kind within m_totalCheckRange, and a
 // ready partner within m_partnerCheckRange; three (or more) such checks make it pregnant, and the offspring is born
 // after m_pregnancyDuration. Display only; breeding itself is unchanged.
+// Eggs keep their stars with Star Level System: see EggStars.cs.
 using System;
 using BepInEx;
 using BepInEx.Configuration;
@@ -35,7 +36,9 @@ namespace BreedingStatus
             MigrateConfig();
             _enabled = Config.Bind("General", "Show breeding status", true,
                 "Show why a tamed animal is or is not breeding when you hover over it.");
+            EggStars.Bind(Config);
             PatchModule(typeof(Plugin));
+            EggStars.Patch(ModuleHarmony, Logger);
         }
 
         [HarmonyPatch(typeof(Tameable), nameof(Tameable.GetHoverText))]
